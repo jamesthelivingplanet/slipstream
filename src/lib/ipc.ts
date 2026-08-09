@@ -13,7 +13,12 @@ import type {
   UsageTokens,
 } from '../../electron/shared/contract.js'
 import type { SlipstreamApi } from '../../electron/shared/contract.js'
-import { DEFAULT_GC_POLICY, DEFAULT_SCHEDULER_POLICY } from '../../electron/shared/contract.js'
+import {
+  DEFAULT_BUDGET_POLICY,
+  DEFAULT_GC_POLICY,
+  DEFAULT_SCHEDULER_POLICY,
+  DEFAULT_SPAWN_POLICY,
+} from '../../electron/shared/contract.js'
 
 export const hasBackend = typeof window !== 'undefined' && !!window.slipstream
 
@@ -233,6 +238,22 @@ export const getSchedulerPolicy = call('getSchedulerPolicy', () =>
 
 export const setSchedulerPolicy = call('setSchedulerPolicy', NO_BACKEND)
 
+// ── Agent-spawn guardrail policy ────────────────────────────────────────────
+
+export const getSpawnPolicy = call('getSpawnPolicy', () =>
+  Promise.resolve({ ...DEFAULT_SPAWN_POLICY }),
+)
+
+export const setSpawnPolicy = call('setSpawnPolicy', NO_BACKEND)
+
+// ── Session cost-budget guardrail policy ────────────────────────────────────
+
+export const getBudgetPolicy = call('getBudgetPolicy', () =>
+  Promise.resolve({ ...DEFAULT_BUDGET_POLICY }),
+)
+
+export const setBudgetPolicy = call('setBudgetPolicy', NO_BACKEND)
+
 // ── MCP status ───────────────────────────────────────────────────────────
 
 export const getCliStatus = call('getCliStatus', NO_BACKEND)
@@ -348,3 +369,10 @@ export const onConnectionChange = call('onConnectionChange', NOOP_UNSUBSCRIBE)
 /** Subscribe to the per-session byte count of writeSession input buffered while
  *  the transport was down (FLO-154). Returns an unsubscribe fn. */
 export const onPendingInputChange = call('onPendingInputChange', NOOP_UNSUBSCRIBE)
+
+// ── Device pairing (self-service onboarding) ────────────────────────────────
+
+/** Mint a short-lived, single-use pairing code bound to this session's
+ *  identity, for onboarding a new device (see TokenGate.svelte / POST
+ *  /pair). No backend → rejects, same as every other authenticated write. */
+export const createPairingCode = call('createPairingCode', NO_BACKEND)

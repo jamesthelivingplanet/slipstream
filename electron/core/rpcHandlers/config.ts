@@ -2,14 +2,22 @@ import type { IpcDeps } from '../../ipc.js'
 import { IPC, BACKEND_KINDS } from '../../shared/contract.js'
 import type {
   AgentArgsConfig,
+  BudgetPolicy,
   EditorConfig,
   GcPolicy,
   GitHost,
   SchedulerPolicy,
+  SpawnPolicy,
 } from '../../shared/contract.js'
+import { DEFAULT_SPAWN_POLICY } from '../../shared/contract.js'
 import { GIT_PROVIDERS } from '../../services/gitProviders/registry.js'
 import { parseAgentArgs } from '../../shared/agentCli.js'
-import { readGcPolicy, writeGcPolicy } from '../../services/sessionReaper.js'
+import {
+  readBudgetPolicy,
+  readGcPolicy,
+  writeBudgetPolicy,
+  writeGcPolicy,
+} from '../../services/sessionReaper.js'
 import { readSchedulerPolicy, writeSchedulerPolicy } from '../../services/sessionScheduler.js'
 import type { RpcContext } from '../rpcContext.js'
 import type { ChannelHandlerMap } from './types.js'
@@ -20,7 +28,46 @@ function isGitHost(host: unknown): host is GitHost {
   return typeof host === 'string' && GIT_HOST_IDS.has(host as GitHost)
 }
 
-export function createConfigHandlers(deps: IpcDeps, _ctx: RpcContext): ChannelHandlerMap {
+// Agent-spawn guardrail policy (seam only — no enforcement here). Persisted
+// under a single JSON config key, same pattern as GcPolicy/SchedulerPolicy
+// (readGcPolicy/readSchedulerPolicy), but kept local here rather than in a
+// dedicated service module since nothing yet consumes/enforces it.
+const SPAWN_POLICY_KEY = 'spawn.policy'
+
+function coerceSpawnPolicy(partial: unknown): SpawnPolicy {
+  const p = (partial ?? {}) as Partial<SpawnPolicy>
+  const field = (raw: unknown, def: number): number => {
+    const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : def
+    return Math.max(0, n)
+  }
+  return {
+    maxDepth: field(p.maxDepth, DEFAULT_SPAWN_POLICY.maxDepth),
+    maxChildrenPerSession: field(
+      p.maxChildrenPerSession,
+      DEFAULT_SPAWN_POLICY.maxChildrenPerSession,
+    ),
+    maxSpawnsPerHour: field(p.maxSpawnsPerHour, DEFAULT_SPAWN_POLICY.maxSpawnsPerHour),
+  }
+}
+
+function readSpawnPolicy(config: { get(key: string): string | undefined }): SpawnPolicy {
+  const raw = config.get(SPAWN_POLICY_KEY)
+  if (!raw) return { ...DEFAULT_SPAWN_POLICY }
+  try {
+    return coerceSpawnPolicy(JSON.parse(raw))
+  } catch {
+    return { ...DEFAULT_SPAWN_POLICY }
+  }
+}
+
+function writeSpawnPolicy(
+  config: { set(key: string, value: string): void },
+  policy: SpawnPolicy,
+): void {
+  config.set(SPAWN_POLICY_KEY, JSON.stringify(coerceSpawnPolicy(policy)))
+}
+
+export function createConfigHandlers(deps: IpcDeps, ctx: RpcContext): ChannelHandlerMap {
   return {
     [IPC.getEditorConfig]: async () => {
       return {
@@ -62,13 +109,13 @@ export function createConfigHandlers(deps: IpcDeps, _ctx: RpcContext): ChannelHa
     [IPC.getGitToken]: async (args) => {
       const host = args[0]
       if (!isGitHost(host)) throw new Error(`Invalid host: ${String(host)}`)
-      return deps.config.get(`${host}.token`) ?? null
+      return deps.config.getForOwner!(ctx.identity.id, `${host}.token`) ?? null
     },
 
     [IPC.setGitToken]: async (args) => {
       const host = args[0]
       if (!isGitHost(host)) throw new Error(`Invalid host: ${String(host)}`)
-      deps.config.set(`${host}.token`, args[1] as string)
+      deps.config.setForOwner!(ctx.identity.id, `${host}.token`, args[1] as string)
       return undefined
     },
 
@@ -80,9 +127,9 @@ export function createConfigHandlers(deps: IpcDeps, _ctx: RpcContext): ChannelHa
       const host = args[0]
       if (!isGitHost(host)) throw new Error(`Invalid host: ${String(host)}`)
       return {
-        token: deps.config.get(`${host}.token`) ?? null,
-        username: deps.config.get(`${host}.username`) ?? null,
-        baseUrl: deps.config.get(`${host}.baseUrl`) ?? null,
+        token: deps.config.getForOwner!(ctx.identity.id, `${host}.token`) ?? null,
+        username: deps.config.getForOwner!(ctx.identity.id, `${host}.username`) ?? null,
+        baseUrl: deps.config.getForOwner!(ctx.identity.id, `${host}.baseUrl`) ?? null,
       }
     },
 
@@ -90,9 +137,12 @@ export function createConfigHandlers(deps: IpcDeps, _ctx: RpcContext): ChannelHa
       const host = args[0]
       if (!isGitHost(host)) throw new Error(`Invalid host: ${String(host)}`)
       const cfg = (args[1] ?? {}) as { token?: string; username?: string; baseUrl?: string }
-      if (cfg.token !== undefined) deps.config.set(`${host}.token`, cfg.token)
-      if (cfg.username !== undefined) deps.config.set(`${host}.username`, cfg.username)
-      if (cfg.baseUrl !== undefined) deps.config.set(`${host}.baseUrl`, cfg.baseUrl)
+      if (cfg.token !== undefined)
+        deps.config.setForOwner!(ctx.identity.id, `${host}.token`, cfg.token)
+      if (cfg.username !== undefined)
+        deps.config.setForOwner!(ctx.identity.id, `${host}.username`, cfg.username)
+      if (cfg.baseUrl !== undefined)
+        deps.config.setForOwner!(ctx.identity.id, `${host}.baseUrl`, cfg.baseUrl)
       return undefined
     },
 
@@ -112,6 +162,24 @@ export function createConfigHandlers(deps: IpcDeps, _ctx: RpcContext): ChannelHa
     [IPC.setSchedulerPolicy]: async (args) => {
       writeSchedulerPolicy(deps.config, args[0] as SchedulerPolicy)
       void deps.scheduler?.drain() // raising the cap frees slots immediately
+      return undefined
+    },
+
+    [IPC.getSpawnPolicy]: async () => {
+      return readSpawnPolicy(deps.config)
+    },
+
+    [IPC.setSpawnPolicy]: async (args) => {
+      writeSpawnPolicy(deps.config, args[0] as SpawnPolicy)
+      return undefined
+    },
+
+    [IPC.getBudgetPolicy]: async () => {
+      return readBudgetPolicy(deps.config)
+    },
+
+    [IPC.setBudgetPolicy]: async (args) => {
+      writeBudgetPolicy(deps.config, args[0] as BudgetPolicy)
       return undefined
     },
   }

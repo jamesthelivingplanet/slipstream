@@ -71,6 +71,12 @@ export interface LaunchRequest {
    *  unknown tid or, worse, collide with an unrelated real ticket that
    *  happens to share the id. Undefined/false preserves today's behavior. */
   skipTicket?: boolean
+  /** Persisted alongside skipTicket (TASK-CIOEQ) so a "blank chat" session
+   *  can still be told apart from a ticket session after this launch call
+   *  returns — e.g. by handoffSession (rpcHandlers/sessions.ts), which picks
+   *  a chat-flavored takeover prompt for it. Undefined is the existing
+   *  ticket-backed flow. */
+  mode?: 'chat'
 }
 
 export interface LaunchDeps {
@@ -79,7 +85,9 @@ export interface LaunchDeps {
   sessions: Pick<ISessionManager, 'start' | 'setOpencodeSid'>
   ports: IPortBroker
   sessionStore: ISessionStore
-  tickets: Pick<ITicketProvider, 'startTicket'>
+  /** Per-owner ticket-provider factory (TASK-7LGAO) — see IpcDeps.tickets in
+   *  electron/ipc.ts for the full rationale. */
+  tickets: (ownerId: string) => Pick<ITicketProvider, 'startTicket'>
   agentCli?: AgentCliDep
 }
 
@@ -101,6 +109,7 @@ export async function launchSession(deps: LaunchDeps, req: LaunchRequest): Promi
     extraArgs,
     parentId,
     skipTicket,
+    mode,
   } = req
 
   const repo = await deps.repos.resolvePath(repoId)
@@ -148,6 +157,7 @@ export async function launchSession(deps: LaunchDeps, req: LaunchRequest): Promi
     agentKind: agentKind ?? 'claude-code',
     ownerId,
     parentId,
+    mode,
   })
 
   if (usesEmbeddedServer(agentKind)) {
@@ -169,13 +179,13 @@ export async function launchSession(deps: LaunchDeps, req: LaunchRequest): Promi
   // real ticket to transition.
   if (!skipTicket) {
     try {
-      await deps.tickets.startTicket(tid, src)
+      await deps.tickets(ownerId).startTicket(tid, src)
     } catch {
       // ignore: ticket provider unavailable or transition not applicable
     }
   }
 
-  return { ...session, port }
+  return { ...session, port, mode }
 }
 
 /** Run the shared "reconnect to an already-started session" procedure shared
