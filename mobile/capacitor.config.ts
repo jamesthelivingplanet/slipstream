@@ -19,7 +19,8 @@ const config: CapacitorConfig = {
   appName: 'Slipstream',
   webDir: 'www',
   server: {
-    url: 'https://omarchy.taile11bed.ts.net',
+    // Placeholder: set this to your daemon's https URL before building.
+    url: 'https://slipstream.example.com',
     errorPath: 'offline.html',
   },
 }
